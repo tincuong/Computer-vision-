@@ -1,0 +1,14 @@
+torch
+torchvision
+numpy
+Pillow
+opencv-python
+matplotlib
+tqdm
+scikit-learn
+PyYAML
+pytest
+timm
+einops
+reportlab
+gradio
