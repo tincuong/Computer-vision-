@@ -24,7 +24,7 @@ Kết quả đánh giá: U-Net đạt Pixel Accuracy **0.9042**, mIoU **0.4451**
 500 ảnh Cityscapes val; MiDaS đạt RMSE **4.2561 m**, MAE **3.0182 m**, AbsRel **0.8489** trên 1000
 ảnh KITTI val (đi kèm các giới hạn về bản chất relative depth). Pipeline toàn phần được kiểm
 tra bằng **2-image smoke test** (không phải benchmark thống kê), và **custom-image demo** minh họa
-định tính đầu cuối. Toàn bộ dự án được kiểm tra hồi quy bằng pytest (**456 passed, 1 skipped**).
+định tính đầu cuối. Toàn bộ dự án được kiểm tra hồi quy bằng pytest (**475 passed, 1 skipped**).
 
 ---
 
@@ -69,7 +69,7 @@ Kèm theo: visualization (original, segmentation, depth, fusion, overview) và J
 2. Huấn luyện và đánh giá model-level U-Net (Cityscapes) và đánh giá model-level MiDaS (KITTI) một
    cách định lượng.
 3. Kiểm tra pipeline bằng smoke test và minh họa bằng custom-image demo (inference-only).
-4. Đảm bảo chất lượng code bằng pytest regression (**456 passed, 1 skipped**).
+4. Đảm bảo chất lượng code bằng pytest regression (**475 passed, 1 skipped**).
 
 ## 1.4 Scope
 
@@ -282,8 +282,10 @@ contract), không có chia sẻ ảnh/resize/preprocessing khác nguồn giữa 
 
 - **Model:** DPT-Large (Dense Prediction Transformer — ViT backbone) pretrained, tải qua
   `torch.hub.load("intel-isl/MiDaS", ...)` hoặc checkpoint cục bộ `checkpoints/dpt_large_384.pt`.
-- **Inference:** ảnh RGB → `input_size 384` (vuông, giữ aspect ratio) → forward trong `no_grad()`
-  → clip percentile `[0.05, 0.995]` → bilinear resize về resolution ảnh gốc.
+- **Inference:** ảnh RGB → `input_size 384` (built-in `ImageTransform` resize `384×384` + ImageNet
+  normalize) → forward trong `eval()`/`no_grad()` → bilinear resize về resolution ảnh gốc
+  (`clip_percentile` trong `configs/midas.yaml` là khóa cấu hình dự trữ, không cắt ngưỡng khi
+  suy luận).
 - **Output:** **relative inverse depth** — giá trị **lớn = gần**, nhỏ = xa. Không phải depth mét.
 - Kiến trúc DPT **không được cài lại** — chỉ wrap qua `MiDaSModel` / `MidDepthPredictor`, validate
   weights.
@@ -309,7 +311,8 @@ Từ `FusionResult`, analyzer (`scene_understanding/analyzer.py`) sinh scene rep
   (near/middle/far); `nearest_dynamic_class`, `dynamic_object_count`,
   `drivable_coverage_ratio`, `drivable_median_depth`.
 - `interpretation`: các câu tự nhiên sinh từ kết quả (không dùng LLM).
-- Cấu hình analyzer: `near_quantile 0.35`, `obstacle_frac 0.5`, `person_near_road_margin 0.1`.
+- Cấu hình analyzer: đọc `fusion.roi_classes` và `fusion.drivable_classes` từ `configs/pipeline.yaml`
+  (nhóm `analyzer.*` trong YAML là cấu hình dự trữ, chưa dùng trong `analyzer.py`).
 
 ## 4.6 Difficulty Analysis
 
@@ -335,9 +338,9 @@ Trong đó (mỗi indicator chuẩn hóa, clamp về [0,1]):
 
 | Level | Điều kiện |
 |---|---|
-| easy | D < 0.4 |
-| medium | 0.4 ≤ D < 0.7 |
-| hard | D ≥ 0.7 |
+| easy | D ≤ 0.4 |
+| medium | 0.4 < D ≤ 0.7 |
+| hard | D > 0.7 |
 
 Trọng số/ngưỡng đồng nhất giữa config và code (`DEFAULT_WEIGHTS`, `DEFAULT_BINS` trong
 `evaluation/difficulty_analysis.py`).
@@ -351,7 +354,9 @@ Trọng số/ngưỡng đồng nhất giữa config và code (`DEFAULT_WEIGHTS`,
 ```
 cv-project/
 ├── main.py                      # CLI composition root (--image / --input-dir)
+├── app.py                       # Gradio interactive dashboard (demo extension)
 ├── configs/                     # unet.yaml, midas.yaml, pipeline.yaml
+├── scripts/                     # setup_checkpoints.py (placeholder/weights helper)
 ├── checkpoints/                 # unet_cityscapes.pth, dpt_large_384.pt
 ├── data/
 │   ├── cityscapes/              # split images/semantic labels
@@ -363,6 +368,7 @@ cv-project/
 │   └── midas/                   # model.py (DPT-Large), inference.py
 ├── training/                    # trainer.py, train_unet.py
 ├── scene_understanding/         # fusion.py, analyzer.py, pipeline.py
+│                                # + demo extensions: metric_depth.py, safety.py, bev.py, pdf_report.py
 ├── evaluation/                  # evaluate_unet/midas/pipeline.py,
 │                                # segmentation_metrics.py, depth_metrics.py,
 │                                # difficulty_analysis.py, custom_demo.py
@@ -419,9 +425,11 @@ Lịch sử train: `outputs/analysis/unet_training_history.json` (best_val_miou 
 
 ## 5.5 MiDaS Implementation
 
-- `models/midas/model.py`: `MiDaSModel` wrap DPT-Large, validate weights; `models/midas/inference.py`:
-  `MidDepthPredictor` với preprocess (resize→384, ImageNet normalize, PrepareForNet), forward trong
-  `no_grad()`, clip percentile `[0.05,0.995]`, bilinear resize về resolution gốc.
+- `models/midas/model.py`: `MiDaSModel` wrap DPT-Large (`_HUB_VARIANT_MAP` ánh xạ `dpt_large` → `DPT_Large`),
+  validate weights; `models/midas/inference.py`: `MidDepthPredictor` với built-in preprocess
+  (resize `384×384`, ImageNet normalize; hoặc official `dpt_transform` khi truyền `transform`),
+  forward trong `eval()`/`no_grad()`, bilinear resize về resolution gốc (`clip_percentile` trong
+  YAML là khóa cấu hình dự trữ).
 - Dùng checkpoint `checkpoints/dpt_large_384.pt` (~1.37 GB); không tải tự động.
 
 ## 5.6 Evaluation Modules
@@ -468,7 +476,9 @@ python main.py --input-dir data/pipeline/images --device auto
 
 - Tự động phát hiện ảnh hợp lệ (đuôi `.png/.jpg/.jpeg/.bmp/.tiff/.webp`), sort, `--limit` cắt.
 - Đọc **một** ảnh RGB dùng chung cho U-Net + MiDaS.
-- Output `outputs/custom/<stem>_{original,segmentation,depth,fusion,overview}.png` + JSON.
+- Output cốt lõi `outputs/custom/<stem>_{original,segmentation,depth,fusion,overview}.png` +
+  `<stem>_scene_report.json`, cùng 3 sản phẩm demo mở rộng (`_collision_alert.png`,
+  `_bev_map.png`, `_safety_report.pdf`).
 - `--output-dir` tùy chọn; `--no-visualization` chỉ ghi JSON.
 - Checkpoint mặc định `checkpoints/unet_cityscapes.pth` / `dpt_large_384.pt`; thiếu → lỗi rõ tên
   file; không tải mạng.
@@ -483,6 +493,28 @@ python main.py --input-dir data/pipeline/images --device auto
 - `utils/device.py`: `resolve_device("auto"|"cpu"|"cuda")`.
 - `utils/logger.py`: root logger `cvproject`, SHA-256 config fingerprint, RotatingFileHandler
   (logs → `outputs/logs/pipeline.log`, 1 MB × 3).
+
+## 5.11 Interactive Demo & ADAS Extensions (Post-Step 17)
+
+Sau khi hoàn thiện pipeline lõi (Steps 00–17), repo có thêm cụm module trình diễn trực quan
+phục vụ demo:
+
+- `app.py`: Gradio web dashboard (`create_ui()`) tích hợp 5 tab hiển thị (BEV Radar, Cảnh báo
+  va chạm, Fusion, Relative Inverse Depth, Semantic Segmentation), thanh trượt chỉnh alpha /
+  colormap / tầm quét BEV trực tiếp, lọc ảnh ngoài miền giao thông (OOD) và xuất PDF tải về.
+- `scene_understanding/metric_depth.py` (`MetricDepthCalibrator`): ước lượng xấp xỉ khoảng cách
+  mét theo hình học mặt đường (`camera_height_m=1.5`) **chỉ để phục vụ trực quan demo** — không
+  thay đổi đầu ra gốc *relative inverse depth* của MiDaS và không thay thế cảm biến LiDAR/stereo.
+- `scene_understanding/safety.py` (`SafetyAnalyzer`): phân tích hành lang an toàn hình thang phía
+  trước và đưa ra khuyến nghị heuristic (`EMERGENCY_BRAKE`, `SLOW_DOWN`, `PREPARE_LANE_CHANGE`,
+  `MAINTAIN_SPEED`) mang tính minh họa (không điều khiển phương tiện thật).
+- `scene_understanding/bev.py` (`generate_bev_map`): chiếu ngược `(X, Z)` ra bản đồ Bird's Eye
+  View RGB với tâm ảnh động theo kích thước đầu vào.
+- `scene_understanding/pdf_report.py` (`generate_safety_pdf_report`): tạo báo cáo PDF kiểm định
+  an toàn (hỗ trợ font Unicode tiếng Việt và đính kèm ảnh cảnh báo/fusion).
+- `scripts/setup_checkpoints.py`: hỗ trợ tải MiDaS weights (`--download-midas`) hoặc tạo
+  checkpoint U-Net khởi tạo ngẫu nhiên (`--init-unet`, `epoch=0`, `untrained_placeholder=True`)
+  chỉ dùng cho smoke-test khi chưa có checkpoint train thật.
 
 ---
 
@@ -525,7 +557,7 @@ main.py / evaluate_pipeline / custom_demo
 
 - Framework: **pytest**; toàn bộ test **offline, synthetic** (tensor ngẫu nhiên, ảnh
   `np.random.randint`), không tải dataset/weights/internet; test CUDA `skipif` khi không có GPU.
-- Full regression hiện tại: **456 passed, 1 skipped** (1 skip là nhánh CUDA của U-Net inference —
+- Full regression hiện tại: **475 passed, 1 skipped** (1 skip là nhánh CUDA của U-Net inference —
   không phải failure).
 - Các bộ test theo bước: config/seed/logger/device, preprocessing, U-Net model, U-Net inference,
   metrics, MiDaS, fusion/analyzer, visualization, pipeline, custom demo, … đều đạt.
@@ -734,7 +766,7 @@ Bảng topic (source material):
 | 12 | `training/{trainer,train_unet}.py` |
 | 13 | `evaluation/evaluate_unet.py` |
 | 14 | `evaluation/evaluate_midas.py` |
-| 15 | `evaluation/{evaluate_pipeline,difficulty_analysis,pipeline_metrics}.py` |
+| 15 | `evaluation/{evaluate_pipeline,difficulty_analysis}.py` |
 | 16 | `docs/report/coursework_report.md` |
 | 17 | `evaluation/custom_demo.py`, demo CLI trong `main.py` |
 
@@ -742,7 +774,7 @@ Bảng topic (source material):
 
 - Toàn bộ bước dùng pytest; tiêu chuẩn validate: import test, focused test suite, JSON cross-check
   (số liệu report khớp file output).
-- Full regression: **456 passed, 1 skipped** (pytest 21s ~).
+- Full regression: **475 passed, 1 skipped** (pytest ~19s).
 - Không test nào tải dataset/weights thật; MiDaS checkpoint 1.37 GB chỉ dùng ở bước demo thủ công.
 
 ## 9.5 Version History
@@ -812,7 +844,7 @@ chưa được hiệu chỉnh trên dữ liệu có nhãn khó.
 
 - Same-image contract nhất quán; hai nhánh model tách biệt, đánh giá đúng GT riêng từng dataset.
 - Kiến trúc minh bạch, modular, dependency layering rõ; config hóa mọi chỉ số quan trọng.
-- Regression mạnh với pytest offline (456 passed, 1 skipped); test deterministic, không tải mạng.
+- Regression mạnh với pytest offline (475 passed, 1 skipped); test deterministic, không tải mạng.
 - Demo end-to-end dùng được (`--input-dir`), không cần GT/annotation.
 
 ## 10.7 Weaknesses
@@ -854,7 +886,7 @@ segmentation (19 lớp) + MiDaS DPT-Large relative inverse depth → fusion rule
 - MiDaS pretrained đánh giá trên 1000 ảnh KITTI (RMSE 4.2561 m, AbsRel 0.8489), tôn trọng bản
   chất relative inverse depth.
 - Pipeline 2 ảnh smoke test: demo_001 0.541012 (medium), demo_002 0.508277 (medium).
-- Custom demo end-to-end với CLI `--input-dir`; regression 456 passed / 1 skipped.
+- Custom demo end-to-end với CLI `--input-dir`; regression 475 passed / 1 skipped.
 
 ## 11.3 Main Experimental Findings
 

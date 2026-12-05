@@ -278,10 +278,15 @@ class SceneUnderstandingPipeline:
         segmentation = _resize_nearest_ids(segmentation, image_size)
         depth = _resize_bilinear(depth, image_size)
 
+        quantiles = (
+            self.quantiles
+            if self.quantiles is not None
+            else get(self.cfg, "fusion.region_quantiles", None)
+        )
         fusion = fuse(
             segmentation,
             depth,
-            quantiles=self.quantiles,
+            quantiles=quantiles,
         )
         scene_report = analyze_fusion(
             fusion,

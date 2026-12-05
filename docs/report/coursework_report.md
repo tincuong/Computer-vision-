@@ -152,7 +152,7 @@ Quá trình: một ảnh RGB → U-Net (segmentation mask) và MiDaS (relative i
 - Đầu ra là **logits** `[C, H, W]`; `argmax(dim=1)` cho mask class. Cấu hình: `num_classes=19`, `in_channels=3`, `base_channels=64`.
 - Ảnh được resize về kích thước mô hình bằng bilinear; mask được resize ngược về ảnh nguồn bằng **nearest-neighbour** (không dùng bilinear cho class ID).
 
-**Training**: dùng Adam optimizer, loss **weighted cross-entropy** (cân bằng class), có augmentation (hflip, random scale-crop, color jitter). Chi tiết siêu tham số thực tế ở mục 8.1. (Chi tiết công thức mất mát nằm trong `training/`; trong khuôn khổ báo cáo này không đi sâu vào toàn bộ code.)
+**Training**: dùng Adam optimizer, loss **CrossEntropyLoss (`ignore_index=255`)** (không dùng class weights hay augmentation trong `training/train_unet.py`). Chi tiết siêu tham số thực tế ở mục 8.1. (Chi tiết nằm trong `training/`; trong khuôn khổ báo cáo này không đi sâu vào toàn bộ code.)
 
 ## 6.3 MiDaS DPT-Large
 
@@ -232,10 +232,11 @@ cv-project/
 │   └── midas/          # model.py, inference.py
 ├── preprocessing/      # cityscapes.py, kitti.py, transforms.py
 ├── scene_understanding/# fusion.py, analyzer.py, pipeline.py
+│                       # + demo extensions: bev.py, safety.py, metric_depth.py, pdf_report.py
 ├── visualization/      # segmentation.py, depth.py, fusion.py, scene.py, io.py
 ├── evaluation/         # evaluate_unet.py, evaluate_midas.py,
 │                       # evaluate_pipeline.py, difficulty_analysis.py,
-│                       # segmentation_metrics.py, depth_metrics.py, pipeline_metrics.py
+│                       # segmentation_metrics.py, depth_metrics.py, custom_demo.py
 ├── utils/              # config.py, device.py, seed.py, logger.py
 ├── training/           # logic huấn luyện U-Net
 ├── tests/              # bộ test pytest (offline, synthetic)
@@ -245,7 +246,8 @@ cv-project/
 │   ├── segmentation/   # ảnh segmentation demo
 │   ├── depth/          # ảnh depth demo
 │   └── visualization/  # smoke test
-└── main.py             # demo CLI cho 1 ảnh
+├── app.py              # Gradio interactive dashboard (demo extension)
+└── main.py             # demo CLI cho 1 ảnh / thư mục ảnh
 ```
 
 ## 7.2 Data Preprocessing
@@ -318,7 +320,7 @@ Siêu tham số thực tế từ `configs/unet.yaml` (nhóm `training`) và `out
 | Epochs | 20 |
 | Mixed precision | `false` |
 | Seed | 42 |
-| Loss | weighted cross-entropy |
+| Loss | `CrossEntropyLoss(ignore_index=255)` |
 
 **Training history** (từ JSON):
 
@@ -496,7 +498,7 @@ Dự án đã xây dựng và đánh giá một **full-pipeline scene understand
 - U-Net đạt **Pixel Accuracy ≈ 0.9042**, **mIoU ≈ 0.4451** trên 500 ảnh Cityscapes val; các lớp phổ biến (road, building, vegetation, sky, car) đạt IoU cao, lớp hiếm còn yếu.
 - MiDaS được đánh giá trên 1000 ảnh KITTI val với median scaling (RMSE 4.256, MAE 3.018, AbsRel 0.849, δ1 0.167), luôn được mô tả là **relative inverse depth** chứ không phải mét.
 - Pipeline **same-image**: ảnh → segmentation + depth → fusion (rule-based) → scene report → difficulty heuristic. Smoke test trên 2 ảnh cho cả hai đều xếp **Medium**, đối tượng động gần nhất là `car` (near).
-- Toàn bộ quy trình tái lập được qua CLI, kèm bộ test offline (428 passed, 1 skipped), JSON kết quả và visualization đầy đủ.
+- Toàn bộ quy trình tái lập được qua CLI, kèm bộ test offline (475 passed, 1 skipped), JSON kết quả và visualization đầy đủ.
 
 Kết quả chứng minh tính khả thi của việc kết hợp ngữ nghĩa và depth tỉ đối cho scene understanding trên ảnh đường phố, đồng thời phơi bày các giới hạn rõ ràng (lớp hiếm, tính chất tương đối của depth, heuristic difficulty và giới hạn của smoke test) — là căn cứ cho các bước mở rộng sau này.
 

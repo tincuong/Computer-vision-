@@ -62,10 +62,38 @@ data/kitti/
 `max_samples` limits the number of pairs loaded (`null` = full dataset). The
 same loader serves both development runs (e.g. `10`) and full training.
 
-## Tests
+## Setup & Tests
 
 ```bash
-.venv/bin/python -m pytest -q
+uv venv .venv --python 3.11
+uv pip install --python .venv/Scripts/python.exe -r requirements.txt
+.venv/Scripts/python.exe -m pytest -q
+```
+
+## Interactive Web Demo (Gradio Dashboard)
+
+Launch the interactive dashboard (`app.py`) with BEV radar map, safety corridor
+alerts, live colormap/alpha sliders, OOD street-scene validation, and downloadable
+PDF safety reports:
+
+```bash
+.venv/Scripts/python.exe app.py
+```
+
+For quick offline smoke-testing without a trained Cityscapes checkpoint, you can
+generate an untrained placeholder U-Net checkpoint (for smoke tests only —
+predictions will not be accurate until trained):
+
+```bash
+.venv/Scripts/python.exe scripts/setup_checkpoints.py --init-unet
+```
+
+## Single-image CLI (Step 11)
+
+```bash
+.venv/Scripts/python.exe main.py --image data/pipeline/images/pipeline_demo_001.png \
+    --unet-checkpoint checkpoints/unet_cityscapes.pth \
+    --midas-weights checkpoints/dpt_large_384.pt
 ```
 
 ## Full-pipeline evaluation (Step 15)
@@ -76,12 +104,12 @@ score). See `docs/15-pipeline-evaluation.md` for the full documentation.
 
 ```bash
 # 2-image smoke test
-.venv/bin/python -m evaluation.evaluate_pipeline \
+.venv/Scripts/python.exe -m evaluation.evaluate_pipeline \
     --input-dir data/pipeline/images \
     --limit 2 --save-visualizations --device auto
 ```
 
-## Custom Image Fusion Demo (Step 17)
+## Custom Image Fusion Demo (Step 17 + ADAS Demo Extensions)
 
 Run the full scene-understanding pipeline on your own street images —
 no path per image, no annotations, no ground truth required.
@@ -99,16 +127,16 @@ no path per image, no annotations, no ground truth required.
 2. Process every discovered image:
 
    ```bash
-   .venv/bin/python main.py --input-dir data/pipeline/images
+   .venv/Scripts/python.exe main.py --input-dir data/pipeline/images
    ```
 
 3. Quick test against a single image (optional):
 
    ```bash
-   .venv/bin/python main.py --input-dir data/pipeline/images --limit 1
+   .venv/Scripts/python.exe main.py --input-dir data/pipeline/images --limit 1
    ```
 
-4. Results are saved to `outputs/custom/`:
+4. Results are saved to `outputs/custom/` (6 core coursework outputs + 3 ADAS demo extensions):
 
    ```
    outputs/custom/
@@ -117,7 +145,10 @@ no path per image, no annotations, no ground truth required.
    ├── street1_depth.png
    ├── street1_fusion.png
    ├── street1_overview.png
-   └── street1_scene_report.json
+   ├── street1_scene_report.json
+   ├── street1_collision_alert.png   # demo safety corridor & obstacle overlay
+   ├── street1_bev_map.png           # demo top-down Bird's Eye View radar
+   └── street1_safety_report.pdf     # demo PDF inspection report
    ```
 
 The pipeline uses the project checkpoints
@@ -127,8 +158,11 @@ anything. The exact same RGB image feeds both models. The demo is inference
 only: it does not require Cityscapes labels, KITTI depth, masks or
 annotations, and it never computes supervised evaluation metrics.
 
-Depth is always reported as **relative inverse depth**
-(`larger = closer`), never as metric depth in meters. The difficulty score is
+Raw MiDaS depth is always reported as **relative inverse depth**
+(`larger = closer`), never as metric depth in meters. Approximate metric
+distances in the interactive dashboard, BEV map, safety alerts, and PDF report
+come from a ground-plane geometric demo heuristic (`MetricDepthCalibrator`),
+not from raw MiDaS outputs or vehicle control sensors. The difficulty score is
 a heuristic (`easy` / `medium` / `hard`), not a ground-truth label.
 
 Optional flags: `--device auto|cpu|cuda`, `--output-dir PATH`,

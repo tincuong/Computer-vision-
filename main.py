@@ -169,6 +169,9 @@ def _run_batch_demo(args: argparse.Namespace) -> int:
 
 def _run_single_image(args: argparse.Namespace) -> int:
     """Run the existing single-image pipeline (backward-compatible)."""
+    from PIL import Image
+    import numpy as np
+
     require_predictor_inputs(args.unet_checkpoint, args.midas_weights)
     image_path = require_image_file(args.image)
 
@@ -179,9 +182,12 @@ def _run_single_image(args: argparse.Namespace) -> int:
             load_config("pipeline")["visualization"]["output_dir"]
         )
 
+    with Image.open(image_path) as pil_img:
+        rgb_image = np.asarray(pil_img.convert("RGB"), dtype=np.uint8)
+
     unet, midas = build_real_predictors(args)
     pipeline = SceneUnderstandingPipeline(unet, midas, output_dir=output_dir)
-    result = pipeline.run(image_path, visualize=not args.no_visualization)
+    result = pipeline.run(rgb_image, visualize=not args.no_visualization)
 
     print(f"image            : {image_path}")
     print(f"segmentation     : {result.segmentation.shape} trainId map")

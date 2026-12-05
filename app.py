@@ -1,12 +1,14 @@
 """Autonomous Driving Vision Dashboard - Interactive Web Application.
 
-Integrates U-Net (Segmentation), MiDaS (Depth Estimation),
-Metric Calibration, Collision Risk Assessment, Bird's Eye View (BEV) Radar,
-and Automated PDF Report Generation into an interactive Gradio UI.
+Integrates U-Net (Segmentation), MiDaS (Relative Inverse Depth),
+Ground-Plane Metric Calibration (Demo Heuristic), Collision Risk Assessment,
+Bird's Eye View (BEV) Radar, and Automated PDF Report Generation into an
+interactive Gradio UI.
 """
 
 from __future__ import annotations
 
+import inspect
 import tempfile
 import warnings
 from pathlib import Path
@@ -20,10 +22,10 @@ import gradio as gr
 import numpy as np
 
 from evaluation.custom_demo import build_real_predictors
-from evaluation.difficulty_analysis import compute_difficulty
+from evaluation.difficulty_analysis import DEFAULT_BINS, compute_difficulty
 from scene_understanding.analyzer import analyze_fusion
 from scene_understanding.bev import generate_bev_map
-from scene_understanding.fusion import CITYSCAPES_TRAINID_NAMES, fuse
+from scene_understanding.fusion import fuse
 from scene_understanding.metric_depth import MetricDepthCalibrator
 from scene_understanding.pdf_report import generate_safety_pdf_report
 from scene_understanding.safety import DYNAMIC_OBJECT_CLASSES, SafetyAnalyzer
@@ -72,7 +74,7 @@ def render_dynamic_visuals(
     colormap: str,
     max_bev_distance: float,
 ):
-    """Render the color-dependent and distance-dependent visualizations."""
+    """Render the color-dependent and distance-dependent RGB visualizations."""
     # 1. Depth map with selected colormap
     depth_color = colorize_depth(depth_map, colormap=colormap)
 
@@ -86,14 +88,13 @@ def render_dynamic_visuals(
         colormap=colormap,
     )
 
-    # 3. BEV Radar Map with selected max distance
-    bev_map_bgr = generate_bev_map(
+    # 3. BEV Radar Map with selected max distance (returns RGB directly)
+    bev_map_rgb = generate_bev_map(
         seg_mask,
         depth_metric,
         max_depth=float(max_bev_distance),
         grid_size=600,
     )
-    bev_map_rgb = cv2.cvtColor(bev_map_bgr, cv2.COLOR_BGR2RGB)
 
     return bev_map_rgb, fusion_overlay, depth_color
 
@@ -117,16 +118,46 @@ def analyze_street_image(
 
     # Convert to RGB uint8
     if input_img.dtype != np.uint8:
-        input_img = (input_img * 255).astype(np.uint8)
+        if input_img.dtype.kind == "f" and float(np.max(input_img)) <= 1.0:
+            input_img = (input_img * 255.0).clip(0, 255).astype(np.uint8)
+        else:
+            input_img = np.clip(input_img, 0, 255).astype(np.uint8)
     if input_img.ndim == 2:
         input_img = cv2.cvtColor(input_img, cv2.COLOR_GRAY2RGB)
     elif input_img.shape[2] == 4:
         input_img = cv2.cvtColor(input_img, cv2.COLOR_RGBA2RGB)
 
-    seg_pred, depth_pred, device = get_models()
+    try:
+        seg_pred, depth_pred, _ = get_models()
+    except Exception as exc:
+        err_msg = f"❌ Không thể tải mô hình/checkpoint: {exc}"
+        return (
+            None, None, None, None, None,
+            err_msg,
+            "N/A", "N/A", "N/A",
+            None,
+            None,
+        )
 
-    # 1. Prediction
-    seg_raw = seg_pred.predict(input_img)
+    # 1. Prediction (same RGB image feeds both predictors)
+    mean_confidence: float | None = None
+    try:
+        seg_out = seg_pred.predict(input_img, return_confidence=True)
+        if isinstance(seg_out, tuple) and len(seg_out) == 2:
+            seg_raw, conf_tensor = seg_out
+            conf_np = (
+                conf_tensor.detach().cpu().numpy()
+                if hasattr(conf_tensor, "detach")
+                else np.asarray(conf_tensor)
+            )
+            finite_conf = np.isfinite(conf_np)
+            if finite_conf.any():
+                mean_confidence = float(conf_np[finite_conf].mean())
+        else:
+            seg_raw = seg_out
+    except TypeError:
+        seg_raw = seg_pred.predict(input_img)
+
     depth_raw = depth_pred.predict(input_img)
 
     if hasattr(seg_raw, "detach"):
@@ -150,45 +181,44 @@ def analyze_street_image(
         depth_map = depth_raw
 
     # Out-of-Distribution (OOD) Domain Validation:
-    # An autonomous driving front-facing view MUST contain drivable surface (road/sidewalk)
-    # or leading traffic in the lower visual field (bottom 40% of the image).
+    # A front-facing street scene should contain drivable surface or traffic
+    # in the lower visual field (bottom 40% of the image).
     bottom_zone = seg_mask[int(h * 0.6):, :]
     # Classes: 0: road, 1: sidewalk, 13: car, 14: truck, 15: bus, 17: motorcycle, 18: bicycle
     driving_context_ratio = float(np.mean(np.isin(bottom_zone, [0, 1, 13, 14, 15, 17, 18])))
 
     if driving_context_ratio < 0.01:
-        # Out-of-domain image detected (meme, pet, indoors, cartoon, etc.)
         decision_badge = "❌ TỪ CHỐI XỬ LÝ (OUT-OF-DOMAIN): Ảnh không thuộc bối cảnh giao thông đường phố!"
         min_dist_str = "Không phát hiện mặt đường"
         risk_str = "KHÔNG HỢP LỆ (OOD)"
         diff_str = "N/A"
 
-        # Warning banner on input image
         warn_img = input_img.copy()
-        banner_h = max(60, int(h * 0.2))
+        banner_h = max(40, int(h * 0.2))
         cv2.rectangle(warn_img, (0, 0), (w, banner_h), (200, 30, 30), -1)
+        scale_title = max(0.32, min(0.7, w / 900.0))
+        scale_sub = max(0.28, min(0.5, w / 1100.0))
         cv2.putText(
             warn_img,
-            "CANH BAO: ANH KHONG PHAI BOI CANH XE TU HANH!",
-            (15, int(banner_h * 0.45)),
+            "CANH BAO: ANH KHONG PHAI BOI CANH GIAO THONG!",
+            (10, int(banner_h * 0.45)),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.65,
+            scale_title,
             (255, 255, 255),
-            2,
+            1 if w < 400 else 2,
             cv2.LINE_AA,
         )
         cv2.putText(
             warn_img,
             "Khong tim thay mat duong (Road) o phia truoc phuong tien.",
-            (15, int(banner_h * 0.85)),
+            (10, int(banner_h * 0.85)),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.48,
+            scale_sub,
             (230, 230, 230),
             1,
             cv2.LINE_AA,
         )
 
-        # BEV warning radar
         bev_warn = np.zeros((600, 600, 3), dtype=np.uint8)
         cv2.putText(
             bev_warn,
@@ -196,7 +226,7 @@ def analyze_street_image(
             (130, 280),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.9,
-            (50, 50, 230),
+            (230, 50, 50),
             2,
             cv2.LINE_AA,
         )
@@ -228,7 +258,7 @@ def analyze_street_image(
             None,
         )
 
-    # 2. Metric Depth Calibration
+    # 2. Metric Depth Calibration (ground-plane demo heuristic)
     calibrator = MetricDepthCalibrator()
     depth_metric = calibrator.to_metric_depth(depth_map, seg_mask)
     metric_stats = calibrator.compute_object_metric_distances(
@@ -266,22 +296,45 @@ def analyze_street_image(
     risk_str = str(assessment.collision_risk)
 
     if decision == "EMERGENCY_BRAKE":
-        decision_badge = f"🛑 PHANH KHẨN CẤP (EMERGENCY BRAKE) - Nguy cơ va chạm cực cao!"
+        decision_badge = "🛑 PHANH KHẨN CẤP (EMERGENCY BRAKE) - Nguy cơ va chạm cực cao!"
     elif decision == "SLOW_DOWN":
-        decision_badge = f"⚠️ GIẢM TỐC ĐỘ (SLOW DOWN) - Có chướng ngại vật phía trước"
+        decision_badge = "⚠️ GIẢM TỐC ĐỘ (SLOW DOWN) - Có chướng ngại vật phía trước"
+    elif decision == "PREPARE_LANE_CHANGE":
+        decision_badge = "⚠️ CHUẨN BỊ CHUYỂN LÀN (PREPARE LANE CHANGE) - Hành lang bị thu hẹp"
     else:
-        decision_badge = f"✅ DUY TRÌ TỐC ĐỘ (MAINTAIN SPEED) - Làn đường an toàn"
+        decision_badge = "✅ DUY TRÌ TỐC ĐỘ (MAINTAIN SPEED) - Làn đường an toàn"
 
-    # 7. Generate PDF Report on the fly
+    # 7. Fusion, Difficulty (synced with pipeline.yaml) & PDF Report
     temp_dir = Path(tempfile.gettempdir()) / "cv_coursework_demo"
     temp_dir.mkdir(parents=True, exist_ok=True)
     pdf_path = temp_dir / "safety_analysis_report.pdf"
+    alert_temp_path = temp_dir / "collision_alert.png"
+    fusion_temp_path = temp_dir / "fusion_overlay.png"
+    cv2.imwrite(str(alert_temp_path), cv2.cvtColor(collision_alert_rgb, cv2.COLOR_RGB2BGR))
+    cv2.imwrite(str(fusion_temp_path), cv2.cvtColor(fusion_overlay, cv2.COLOR_RGB2BGR))
 
-    fusion_res = fuse(seg_mask, depth_map)
-    scene_rep = analyze_fusion(fusion_res)
-    diff_res = compute_difficulty(fusion_res, scene_report=scene_rep)
+    quantiles = get(CONFIG, "fusion.region_quantiles", None)
+    fusion_res = fuse(seg_mask, depth_map, quantiles=quantiles)
+    scene_rep = analyze_fusion(fusion_res, cfg=CONFIG)
+
+    diff_weights = get(CONFIG, "difficulty.factor_weights", None)
+    diff_bins_cfg = get(CONFIG, "difficulty.bins", None)
+    bins = (
+        {
+            "easy": float(diff_bins_cfg.get("easy", DEFAULT_BINS["easy"])),
+            "medium": float(diff_bins_cfg.get("medium", DEFAULT_BINS["medium"])),
+        }
+        if diff_bins_cfg is not None
+        else None
+    )
+    diff_res = compute_difficulty(
+        fusion_res,
+        scene_report=scene_rep,
+        mean_confidence=mean_confidence,
+        weights=diff_weights,
+        bins=bins,
+    )
     diff = diff_res.to_dict()
-
     diff_str = f"{diff['score']:.2f} ({diff['level'].upper()})"
 
     try:
@@ -291,8 +344,8 @@ def analyze_street_image(
             assessment=assessment,
             difficulty_score=float(diff.get("score", 0.5)),
             difficulty_level=str(diff.get("level", "medium")),
-            overview_img_path=None,
-            alert_img_path=None,
+            overview_img_path=fusion_temp_path,
+            alert_img_path=alert_temp_path,
             per_class_metric_dists=metric_stats,
         )
         pdf_download_target = str(pdf_path)
@@ -347,21 +400,28 @@ def update_live_settings(
 
 
 # Sample street images from workspace
-SAMPLE_DIR = Path("data/pipeline/images")
+SAMPLE_DIR = resolve_path("data/pipeline/images")
 SAMPLE_IMAGES = (
     [[str(p)] for p in sorted(SAMPLE_DIR.glob("*.png"))]
     if SAMPLE_DIR.exists()
     else []
 )
 
+_CUSTOM_CSS = """
+.decision-box { font-size: 1.25rem; font-weight: bold; text-align: center; padding: 12px; border-radius: 8px; }
+"""
+
 
 def create_ui():
-    """Build Gradio UI interface."""
-    custom_css = """
-    .decision-box { font-size: 1.25rem; font-weight: bold; text-align: center; padding: 12px; border-radius: 8px; }
-    """
+    """Build Gradio UI interface compatible with Gradio 4/5/6."""
+    blocks_params = inspect.signature(gr.Blocks.__init__).parameters
+    blocks_kwargs: dict[str, Any] = {"title": "AI Autonomous Driving Vision Dashboard"}
+    if "css" in blocks_params:
+        blocks_kwargs["css"] = _CUSTOM_CSS
+    if "theme" in blocks_params:
+        blocks_kwargs["theme"] = gr.themes.Soft()
 
-    with gr.Blocks(title="AI Autonomous Driving Vision Dashboard", css=custom_css, theme=gr.themes.Soft()) as demo:
+    with gr.Blocks(**blocks_kwargs) as demo:
         # Cache state
         state_var = gr.State(value=None)
 
@@ -419,14 +479,14 @@ def create_ui():
 
             with gr.Column(scale=6):
                 decision_output = gr.Textbox(
-                    label="🛡️ Quyết định điều khiển an toàn (Autonomous Driving Decision)",
+                    label="🛡️ Khuyến nghị an toàn (Heuristic ADAS Demo)",
                     value="Chờ tải ảnh...",
                     elem_classes=["decision-box"],
                     interactive=False,
                 )
 
                 with gr.Row():
-                    dist_output = gr.Textbox(label="Khoảng cách vật cản gần nhất", value="--", interactive=False)
+                    dist_output = gr.Textbox(label="Khoảng cách vật cản ước lượng", value="--", interactive=False)
                     risk_output = gr.Textbox(label="Mức độ rủi ro va chạm", value="--", interactive=False)
                     diff_output = gr.Textbox(label="Độ phức tạp hiện trường", value="--", interactive=False)
 
@@ -437,8 +497,8 @@ def create_ui():
                         alert_output = gr.Image(label="Vùng hành lang an toàn 3D (Safety Corridor Overlay)")
                     with gr.TabItem("🔀 Hợp nhất Đa phương thức (Fusion)"):
                         fusion_output = gr.Image(label="Ảnh RGB + Phân đoạn + Độ sâu (Đổi màu theo Slider)")
-                    with gr.TabItem("📏 Bản đồ Độ sâu Metric (MiDaS)"):
-                        depth_output = gr.Image(label="Bản đồ Độ sâu (Đổi màu trực tiếp theo Colormap)")
+                    with gr.TabItem("📏 Bản đồ Độ sâu Tương đối (MiDaS Relative Inverse Depth)"):
+                        depth_output = gr.Image(label="Bản đồ Độ sâu tương đối (larger = closer, không phải mét)")
                     with gr.TabItem("🎨 Phân đoạn Ngữ nghĩa (U-Net)"):
                         seg_output = gr.Image(label="19 Lớp thực thể Cityscapes")
 
@@ -477,7 +537,18 @@ def create_ui():
 
 if __name__ == "__main__":
     app = create_ui()
+    launch_params = inspect.signature(app.launch).parameters
+    launch_kwargs: dict[str, Any] = {
+        "server_name": "127.0.0.1",
+        "server_port": 7860,
+        "inbrowser": True,
+    }
+    if "css" in launch_params and "css" not in inspect.signature(gr.Blocks.__init__).parameters:
+        launch_kwargs["css"] = _CUSTOM_CSS
+    if "theme" in launch_params and "theme" not in inspect.signature(gr.Blocks.__init__).parameters:
+        launch_kwargs["theme"] = gr.themes.Soft()
+
     print("\n" + "=" * 65)
     print("🚀 Giao diện Web đang khởi chạy tại: http://127.0.0.1:7860")
     print("=" * 65 + "\n")
-    app.launch(server_name="127.0.0.1", server_port=7860, inbrowser=True)
+    app.launch(**launch_kwargs)

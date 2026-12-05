@@ -222,7 +222,8 @@ def evaluate_single_image(
     depth = _resize_bilinear(depth, image_size)
 
     # ---- fusion ----
-    fr = fuse(segmentation, depth)
+    quantiles = get(cfg, "fusion.region_quantiles", None)
+    fr = fuse(segmentation, depth, quantiles=quantiles)
 
     # ---- scene analysis ----
     scene_report = analyze_fusion(fr, cfg=cfg)

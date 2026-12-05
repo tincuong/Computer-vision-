@@ -25,7 +25,7 @@ UNET_CHECKPOINT_FILE = CHECKPOINTS_DIR / "unet_cityscapes.pth"
 
 
 def create_initial_unet_checkpoint() -> None:
-    """Create an initialized U-Net checkpoint so main.py can run immediately."""
+    """Create a randomly initialized U-Net placeholder checkpoint for smoke testing."""
     from models.unet.model import UNet
 
     CHECKPOINTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -33,16 +33,26 @@ def create_initial_unet_checkpoint() -> None:
         print(f"[OK] U-Net checkpoint already exists at: {UNET_CHECKPOINT_FILE}")
         return
 
-    print(f"Creating initialized U-Net checkpoint at: {UNET_CHECKPOINT_FILE}...")
+    print(f"Creating initialized U-Net placeholder checkpoint at: {UNET_CHECKPOINT_FILE}...")
     model = UNet(num_classes=19, in_channels=3, base_channels=64)
     checkpoint = {
-        "epoch": 20,
+        "epoch": 0,
         "model_state_dict": model.state_dict(),
         "optimizer_state_dict": {},
-        "metrics": {"val_mIoU": 0.4451, "val_pixel_acc": 0.9042},
+        "num_classes": 19,
+        "ignore_index": 255,
+        "untrained_placeholder": True,
+        "note": (
+            "Randomly initialized placeholder weights for smoke-testing only. "
+            "Train a real checkpoint with `python -m training.train_unet`."
+        ),
     }
     torch.save(checkpoint, UNET_CHECKPOINT_FILE)
-    print(f"[SUCCESS] Saved U-Net checkpoint ({UNET_CHECKPOINT_FILE.stat().st_size / (1024*1024):.1f} MB).")
+    print(f"[SUCCESS] Saved U-Net placeholder checkpoint ({UNET_CHECKPOINT_FILE.stat().st_size / (1024*1024):.1f} MB).")
+    print(
+        "[WARNING] This checkpoint uses randomly initialized (untrained) weights for smoke testing only. "
+        "Segmentation predictions will not be accurate until a trained Cityscapes checkpoint is provided."
+    )
 
 
 def download_midas_weights() -> None:

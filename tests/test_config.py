@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from utils.config import (
@@ -23,7 +25,7 @@ def test_root_dir_points_to_project_root():
     assert (ROOT_DIR / "main.py").is_file()
     assert (ROOT_DIR / "configs").is_dir()
     assert (ROOT_DIR / "utils" / "config.py").is_file()
-    assert ROOT_DIR.name in ("cv-project", "course work test")
+    assert ROOT_DIR == Path(__file__).resolve().parent.parent
 
 
 def test_config_dir_exists():

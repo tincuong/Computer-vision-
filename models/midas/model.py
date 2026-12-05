@@ -27,6 +27,11 @@ LOGGER = logging.getLogger(__name__)
 MODEL_SOURCE = "intel-isl/MiDaS"
 SUPPORTED_VARIANTS = ("dpt_large", "dpt_hybrid", "midas_small")
 DEFAULT_VARIANT = "dpt_hybrid"
+_HUB_VARIANT_MAP = {
+    "dpt_large": "DPT_Large",
+    "dpt_hybrid": "DPT_Hybrid",
+    "midas_small": "MiDaS_small",
+}
 
 
 class MiDaSError(RuntimeError):
@@ -134,10 +139,11 @@ def build_midas_model(
     :class:`MiDaSError` is raised whenever the source/weights are unavailable.
     """
     variant = validate_variant(variant)
+    hub_variant = _HUB_VARIANT_MAP[variant]
     device_obj = resolve_device(device) if not isinstance(device, torch.device) else device
     try:
         backend = torch.hub.load(
-            MODEL_SOURCE, variant, pretrained=(weights_path is None)
+            MODEL_SOURCE, hub_variant, pretrained=(weights_path is None), trust_repo=True
         )
     except Exception as exc:
         raise MiDaSError(
@@ -161,7 +167,7 @@ def build_midas_transform(variant: str = DEFAULT_VARIANT):
     """
     variant = validate_variant(variant)
     try:
-        transforms = torch.hub.load(MODEL_SOURCE, "transforms")
+        transforms = torch.hub.load(MODEL_SOURCE, "transforms", trust_repo=True)
     except Exception as exc:
         raise MiDaSError(
             f"Could not load MiDaS transforms from torch.hub ({MODEL_SOURCE}): {exc}"
